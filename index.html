@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#020307">
+<title>To 付芬芬</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#020307}
+body{touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.sound{position:fixed;right:18px;top:calc(16px + env(safe-area-inset-top));width:34px;height:34px;border:1px solid rgba(220,230,255,.2);border-radius:50%;background:rgba(255,255,255,.05);color:#e8efff;font-size:14px;display:grid;place-items:center;cursor:pointer;z-index:10}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<button class="sound" id="sound" aria-label="Sound">♪</button>
+
+<script>
+(()=>{
+const canvas = document.getElementById('scene');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+let W, H, cx, cy, isMobile = false;
+let bgStars = [], particles = [];
+let heartTargets = [], sigTargets = [];
+let phase = 0, phaseStart = performance.now();
+let pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+let audio = null, osc = null, gain = null, soundOn = false;
+
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// 离屏采样落款文字坐标
+function sampleSignature() {
+  const off = document.createElement('canvas');
+  off.width = Math.floor(W);
+  off.height = Math.floor(H);
+  const octx = off.getContext('2d');
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+  octx.fillStyle = '#fff';
+
+  const fontSize = isMobile ? Math.max(38, W * 0.115) : Math.max(44, Math.min(68, W * 0.08));
+  octx.font = `600 ${fontSize}px Georgia, "PingFang SC", "Microsoft YaHei", serif`;
+  octx.fillText('To 付芬芬', cx, cy + Math.min(H * 0.16, 110));
+
+  const img = octx.getImageData(0, 0, off.width, off.height).data;
+  const pts = [];
+  const step = 3; // 适度采样步长，保证文字清晰且粒子轻量
+  for (let y = 0; y < off.height; y += step) {
+    for (let x = 0; x < off.width; x += step) {
+      if (img[(y * off.width + x) * 4 + 3] > 115) {
+        pts.push({ x: x - cx, y: y - cy });
+      }
+    }
+  }
+  for (let i = pts.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pts[i], pts[j]] = [pts[j], pts[i]];
+  }
+  return pts;
+}
+
+function initScene() {
+  W = innerWidth;
+  H = innerHeight;
+  isMobile = W < 640;
+
+  // 手机端固定1x倍率，杜绝高分屏卡顿
+  const dpr = isMobile ? 1 : Math.min(devicePixelRatio || 1, 1.5);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  cx = W / 2;
+  cy = H * 0.46;
+
+  // 极简星空背景
+  const starCount = isMobile ? 180 : 360;
+  bgStars = Array.from({ length: starCount }, () => ({
+    x: rand(0, W),
+    y: rand(0, H),
+    r: rand(0.6, 1.5),
+    z: rand(0.2, 1),
+    tw: rand(0, 6.28)
+  }));
+
+  sigTargets = sampleSignature();
+
+  // 控制总粒子量，兼顾饱满度与流畅度
+  const total = isMobile ? 950 : 1450;
+  heartTargets = [];
+  for (let i = 0; i < total; i++) {
+    const t = rand(0, Math.PI * 2);
+    const hx = 16 * Math.pow(Math.sin(t), 3) / 18;
+    const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 18;
+    const shell = Math.pow(Math.random(), 0.42);
+    heartTargets.push({
+      x: hx * shell,
+      y: hy * shell,
+      z: rand(-0.22, 0.22) * (1 - shell * 0.3)
+    });
+  }
+
+  particles = Array.from({ length: total }, () => {
+    const a = rand(0, Math.PI * 2);
+    const d = rand(Math.max(W, H) * 0.35, Math.max(W, H) * 0.75);
+    return {
+      x: Math.cos(a) * d,
+      y: Math.sin(a) * d,
+      z: rand(-0.3, 0.3),
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      r: isMobile ? rand(1.1, 1.9) : rand(1.0, 1.8),
+      ease: rand(0.03, 0.055),
+      seed: rand(0, 6.28)
+    };
+  });
+}
+
+function scatter(power = 5) {
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    const a = rand(0, Math.PI * 2);
+    const s = rand(0.4, 1) * power;
+    p.vx += Math.cos(a) * s;
+    p.vy += Math.sin(a) * s;
+  }
+}
+
+function render(t) {
+  // 纯色拖尾清屏
+  ctx.fillStyle = 'rgba(2,3,7,0.36)';
+  ctx.fillRect(0, 0, W, H);
+
+  pointer.x += (pointer.tx - pointer.x) * 0.06;
+  pointer.y += (pointer.ty - pointer.y) * 0.06;
+
+  // 1. 绘制简洁背景星点
+  ctx.fillStyle = 'rgba(215,230,255,0.65)';
+  ctx.beginPath();
+  for (let i = 0; i < bgStars.length; i++) {
+    const s = bgStars[i];
+    const sx = (s.x + pointer.x * s.z * 14 + W) % W;
+    const sy = (s.y + pointer.y * s.z * 10 + H) % H;
+    ctx.moveTo(sx + s.r, sy);
+    ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
+  }
+  ctx.fill();
+
+  // 阶段控制：0 = 3D跳动爱心 (6.5秒)，1 = 汇聚“To 付芬芬” + 上方迷你爱心
+  const elapsed = t - phaseStart;
+  if (phase === 0 && elapsed > 6500) {
+    phase = 1;
+    phaseStart = t;
+    scatter(5.5);
+  }
+
+  const pulse = 1 + 0.055 * Math.sin(t * 0.0032);
+  const heartScale = Math.min(W, H) * (isMobile ? 0.22 : 0.16) * pulse;
+  const miniScale = Math.min(W, H) * (isMobile ? 0.095 : 0.07) * pulse;
+  const rotY = Math.sin(t * 0.0009) * 0.28;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+
+  // 2. 批量绘制主粒子（分粉色爱心与星白色落款两批渲染，极省性能）
+  const pinkList = [];
+  const whiteList = [];
+  const sigCount = sigTargets.length;
+
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    let tx = 0, ty = 0, tz = 0, isWhite = false;
+
+    if (phase === 0) {
+      const ht = heartTargets[i];
+      tx = (ht.x * cosR - ht.z * sinR) * heartScale;
+      ty = ht.y * heartScale;
+      tz = ht.x * sinR + ht.z * cosR;
+    } else {
+      if (i < sigCount) {
+        const st = sigTargets[i];
+        tx = st.x;
+        ty = st.y + Math.sin(t * 0.0015 + st.x * 0.03) * 1.8;
+        tz = 0;
+        isWhite = true;
+      } else if (i < sigCount + 360) {
+        const ht = heartTargets[i];
+        tx = (ht.x * cosR - ht.z * sinR) * miniScale;
+        ty = ht.y * miniScale - Math.min(H * 0.13, 85);
+        tz = ht.x * sinR + ht.z * cosR;
+      } else {
+        const a = p.seed + t * 0.0003;
+        const rad = Math.min(W, H) * 0.34;
+        tx = Math.cos(a) * rad;
+        ty = Math.sin(a * 1.2) * rad * 0.6;
+        tz = 0.2;
+        isWhite = true;
+      }
+    }
+
+    p.vx = (p.vx + (tx - p.x) * p.ease) * 0.83;
+    p.vy = (p.vy + (ty - p.y) * p.ease) * 0.83;
+    p.vz = (p.vz + (tz - p.z) * p.ease) * 0.83;
+
+    p.x += p.vx;
+    p.y += p.vy;
+    p.z += p.vz;
+
+    const f = 680 / (680 + p.z * 480);
+    const sx = cx + p.x * f + pointer.x * 10 * f;
+    const sy = cy + p.y * f + pointer.y * 8 * f;
+    const sr = p.r * (0.7 + f * 0.45);
+
+    if (isWhite) whiteList.push(sx, sy, sr);
+    else pinkList.push(sx, sy, sr);
+  }
+
+  // 一次性绘制所有粉色爱心粒子
+  ctx.fillStyle = 'rgba(255, 198, 228, 0.92)';
+  ctx.beginPath();
+  for (let i = 0; i < pinkList.length; i += 3) {
+    const x = pinkList[i], y = pinkList[i + 1], r = pinkList[i + 2];
+    ctx.moveTo(x + r, y);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+  ctx.fill();
+
+  // 一次性绘制所有星白落款粒子
+  ctx.fillStyle = 'rgba(242, 246, 25
